@@ -17,3 +17,17 @@ test('columns can be moved and extra ones added', () => { const g = start(); g.p
 test('progress keeps the newest version', () => { const g = start(); g.sync({ progress: { s1: { at: 5, v: 'a' } } }); g.sync({ progress: { s1: { at: 3, v: 'old' }, s2: { at: 1 } } }); const p = g.sync({ wantProgress: true }).progress; A.equal(p.s1.v, 'a'); A.ok(p.s2); });
 test('the phone link carries the address and key', () => { const g = start(); g.answer('https://evil.example/'); g.ctx.connectPhone(); A.match(g.dialogs.at(-1), /does not look right/); g.answer('https://me.github.io/whos-that'); g.answer('https://example.com'); g.ctx.connectPhone(); A.match(g.dialogs.at(-1), /does not look right/); A.equal(g.props.APP, 'https://me.github.io/whos-that/'); const u = 'https://script.google.com/macros/s/AKfy-c_b/exec'; g.answer(u); g.ctx.connectPhone(); const c = JSON.parse(Buffer.from(g.dialogs.at(-1).match(/#connect=([\w-]+)/)[1], 'base64url')); A.deepEqual(c, { u, k: g.props.KEY }); const old = g.props.KEY; g.ctx.newKey(); A.equal(g.post({ key: old, action: 'sync' }).error, 'key'); });
 test('AI is off without a key', () => { const g = start(); A.equal(g.post({ key: g.props.KEY, action: 'write', name: 'x' }).error, 'off'); A.equal(g.sync({}).ai, false); });
+
+test('reminders: signed correctly, sent once, only when there was no practice', () => {
+  const g = start(), E = 'https://fcm.googleapis.com/fcm/send/abc', tz = 'America/New_York', ask = b => g.post({ key: g.props.KEY, action: 'remind', tz, ...b });
+  A.equal(g.sync({}).push, ''); g.ctx.allowReminders(); g.ctx.allowReminders(); A.equal(g.triggers.length, 1); const pub = g.sync({}).push; A.equal(Buffer.from(pub, 'base64url').length, 65);
+  A.ok(ask({ endpoint: 'https://evil.example/x', hour: 9 }).error); A.equal(g.sent.length, 0);
+  const now = Number(g.ctx.Utilities.formatDate(new Date(), tz, 'H')); A.deepEqual(ask({ endpoint: E, hour: 9, test: true }), { ok: true });
+  const [, t, k] = g.sent[0].headers.Authorization.match(/^vapid t=(.+), k=(.+)$/), [h, b, s] = t.split('.'), raw = Buffer.from(k, 'base64url'); A.equal(k, pub);
+  const key = require('crypto').createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: raw.subarray(1, 33).toString('base64url'), y: raw.subarray(33).toString('base64url') } });
+  A.ok(require('crypto').verify('sha256', Buffer.from(h + '.' + b), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(s, 'base64url')), 'signature'); A.equal(JSON.parse(Buffer.from(b, 'base64url')).aud, 'https://fcm.googleapis.com');
+  const set = hour => { g.props.REMIND = JSON.stringify({ endpoint: E, hour, tz }); g.sent.length = 0; };
+  set(now + 1); g.ctx.checkReminder(); A.equal(g.sent.length, 0, 'too early'); set(now); g.ctx.checkReminder(); g.ctx.checkReminder(); A.equal(g.sent.length, 1, 'once');
+  delete g.props.REMINDED; const day = g.ctx.Utilities.formatDate(new Date(Date.now() - 3 * 36e5), tz, 'd'); g.sync({ progress: { _me: { at: 9, days: [day] } } }); set(now); g.ctx.checkReminder(); A.equal(g.sent.length, 0, 'already practiced');
+  g.sync({ progress: { _me: { at: 10, days: [] } } }); g.code(410); g.ctx.checkReminder(); A.equal(g.props.REMIND, undefined); ask({ endpoint: null }); A.equal(g.props.REMIND, undefined);
+});

@@ -38,3 +38,7 @@ dl{margin:.6rem 0}dt{font-size:.8rem;color:var(--mute);margin-top:.6rem}dd{margi
 #toast{position:fixed;pointer-events:none;left:1rem;right:1rem;top:calc(env(safe-area-inset-top,0px) + .6rem);max-width:32rem;margin:auto;background:var(--ink);color:var(--bg);border-radius:.8rem;padding:.7rem 1rem;z-index:3}
 #toast:empty{display:none}
 [hidden]{display:none!important}
+.look{display:block;width:100%;padding:0!important;border:0;background:none;min-height:0}
+.zoom{border:0;padding:.8rem;width:min(96vw,44rem);max-width:none;max-height:96dvh;border-radius:1rem;background:var(--card);color:var(--ink)}
+.zoom::backdrop{background:rgba(0,0,0,.8)}
+.zoom img{display:block;width:100%;height:min(74dvh,60rem);object-fit:contain;touch-action:pan-y pinch-zoom;user-select:none}

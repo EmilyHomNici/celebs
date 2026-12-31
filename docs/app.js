@@ -6,7 +6,7 @@ const HOME = 'Our additions';
 /* ---------- Saved on this phone ---------- */
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem('wt.' + k)) ?? d; } catch (e) { return d; } };
 const save = (k, v) => { try { localStorage.setItem('wt.' + k, JSON.stringify(v)); return true; } catch (e) { toast('This phone is out of storage for the app.'); return false; } };
-let conn = load('conn', null), people = load('people', []), progress = load('progress', {}), aiOn = load('ai', false);
+let conn = load('conn', null), people = load('people', []), progress = load('progress', {}), aiOn = load('ai', false), pushKey = load('pushKey', ''), remind = load('remind', null);
 let out = load('out', { add: [], patch: {}, ids: [] }), missed = load('missed', {});
 let me = { at: 0, days: [], newDay: '', newCount: 0, settings: {}, ...load('me', {}) };
 let settings = { ...C.DEFAULTS, ...me.settings };
@@ -67,7 +67,7 @@ async function doSync(first) {
   try { r = await call({ action: 'sync', add: out.add, patch: Object.entries(out.patch).map(([id, v]) => ({ id, ...v })), progress: prog, wantProgress: !!first || !lastSync }); }
   catch (e) { problem = 'Couldn’t reach your Google Sheet. Your changes are saved here and will sync later.'; return problem; }
   if (r.error) { problem = r.error === 'key' ? 'This phone’s link no longer works. In your Google Sheet, choose “Connect my phone” to get a new one.' : 'Your Google Sheet says: ' + r.error; return problem; }
-  problem = ''; lastSync = Date.now(); aiOn = !!r.ai; save('ai', aiOn);
+  problem = ''; lastSync = Date.now(); aiOn = !!r.ai; save('ai', aiOn); pushKey = r.push || ''; save('pushKey', pushKey); keepReminder();
   // Clear what was delivered, keeping anything that changed while we waited.
   const added = out.add.filter(p => sent.add.includes(p.id));
   out.add = out.add.filter(p => !sent.add.includes(p.id));
@@ -226,7 +226,7 @@ function ask(p, skill) {
   const words = { pickName: 'Who is this?', recallFace: 'Who is this?', pickFace: `Which one is ${p.name}?`, pickWho: `Someone mentions ${p.name}. Who’s that?`, pickHint: p.hint, hint: p.hint, place: `Someone mentions ${p.name}. Who’s that?`, say: `${p.name} comes up in conversation. What could you say?` };
   const isHint = q.mode === 'hint' || q.mode === 'pickHint';
   body.push(el('p', { class: 'ask', text: words[q.mode] }), isHint && el('p', { class: 'm', text: 'Who are they talking about?' }));
-  if (['pickName', 'recallFace'].includes(q.mode)) body.push(mustLoad(photo(q.photo, 'photo', 'Person to recognize'), q.photo));
+  if (['pickName', 'recallFace'].includes(q.mode)) body.push(zoomable(mustLoad(photo(q.photo, 'photo', 'Person to recognize'), q.photo), [q.photo], q.photo, p.name, true));
   if (q.options) {
     const grid = el('div', { class: 'opts' + (q.mode === 'pickFace' ? ' faces' : '') });
     q.options.forEach((o, i) => {
@@ -294,13 +294,31 @@ function finish(act) {
     el('div', { class: 'row fill' }, btn('Done', () => go('study'), 'p'), act.kind === 'time' && resume('Keep going', true), act.kind === 'done' && fresh && resume('Meet more people', 'new'))));
 }
 
+/* ---------- Looking at a photo up close ---------- */
+// `hide` keeps the name and credit out of sight while a question is still open.
+function zoom(list, at, name, hide) {
+  const img = el('img', { alt: hide ? 'Person to recognize' : name }), cap = el('p', { class: 's' }), box = el('dialog', { class: 'zoom', 'aria-label': hide ? 'Larger photo' : 'Photos of ' + name });
+  const draw = () => {
+    const x = list[at], big = x.u.replace(/\/500px-/, '/960px-'); img.src = x.u;
+    if (big !== x.u && navigator.onLine) { const pre = new Image(); pre.onload = () => { if (list[at] === x) img.src = big; }; pre.src = big; }
+    cap.textContent = hide ? '' : [name, x.y, list.length > 1 && `${at + 1} of ${list.length}`, 'Photo: ' + x.a + ', ' + x.l].filter(Boolean).join(' · ');
+  };
+  const move = d => { at = (at + d + list.length) % list.length; draw(); };
+  let x0 = null; img.onpointerdown = e => { x0 = e.clientX; }; img.ondragstart = () => false;
+  img.onpointerup = e => { const d = x0 === null ? 0 : e.clientX - x0; x0 = null; if (list.length > 1 && Math.abs(d) > 40) move(d < 0 ? 1 : -1); };
+  box.append(img, cap, el('div', { class: 'row fill' }, list.length > 1 && btn('‹', () => move(-1), '', { 'aria-label': 'Previous photo' }), btn('Close', () => box.close(), 'p'), list.length > 1 && btn('›', () => move(1), '', { 'aria-label': 'Next photo' })));
+  box.onclick = e => { if (e.target === box) box.close(); }; box.onkeydown = e => { if (list.length > 1 && e.key === 'ArrowRight') move(1); if (list.length > 1 && e.key === 'ArrowLeft') move(-1); };
+  box.onclose = () => box.remove(); draw(); document.body.append(box); box.showModal();
+}
+const zoomable = (img, list, x, name, hide) => { const b = btn('', () => zoom(list, list.indexOf(x), name, hide), 'look', { 'aria-label': hide ? 'See the photo larger' : 'See this photo of ' + name + ' larger' }); b.append(img); return b; };
+
 /* ---------- Showing a person ---------- */
 function pictures(p, first, restOnly) {
   let list = C.photosOf(p).filter(x => !broken.has(x.u));
   if (first) list = [first, ...list.filter(x => x.p !== first.p)];
   if (restOnly) list = list.slice(1);
   if (!list.length) return el('p', { class: 'm s', text: 'No free photos found yet. “See more photos” opens a search.' });
-  return el('div', {}, el('div', { class: 'strip' }, list.slice(0, 3).map(x => { const f = el('figure', {}, photo(x, '', p.name), el('span', { class: 's m', text: x.y || '' })); f.firstChild.onerror = () => f.remove(); return f; })));
+  return el('div', {}, el('div', { class: 'strip' }, list.slice(0, 3).map(x => { const i = photo(x, '', p.name), f = el('figure', {}, zoomable(i, list, x, p.name), el('span', { class: 's m', text: x.y || '' })); i.onerror = () => f.remove(); return f; })));
 }
 function infoBlock(p, full) {
   const rows = [['Who', p.who], ['Know this', p.know], ['Why people bring them up', full && p.why], ['Easy thing to say', p.say && '“' + p.say.replace(/^“|”$/g, '') + '”', 'say'], ['Connected to', full && p.connect], ['Memory cue', p.cue]];
@@ -329,7 +347,7 @@ function person(id) {
   const redo = async (b, fn) => { b.disabled = true; b.textContent = 'Working…'; try { await fn(); } catch (e) { toast('That didn’t work. Check your connection and try again.'); } if (detail === id && tab === 'people') person(id); };
   const photos = C.photosOf(p), r = progress[id];
   show(el('div', { class: 'row' }, btn('‹ Back', peopleScreen)), el('div', { class: 'card' }, el('h2', { text: p.name }),
-    photos.length ? el('div', { class: 'opts faces' }, photos.map(x => el('div', {}, photo(x, 'photo', p.name),
+    photos.length ? el('div', { class: 'opts faces' }, photos.map(x => el('div', {}, zoomable(photo(x, 'photo', p.name), photos, x, p.name),
       el('p', { class: 's m' }, (x.y ? x.y + '. ' : ''), el('a', { href: 'https://commons.wikimedia.org/wiki/' + encodeURIComponent(x.p.replace(/ /g, '_')), target: '_blank', rel: 'noopener noreferrer', text: 'Photo: ' + x.a + ', ' + x.l })),
       btn('Wrong photo', () => { wrongPhoto(p, x); person(id); }, 's')))) : el('p', { class: 'm', text: p.photos ? 'No free photos found.' : 'Photos will appear once they’ve been looked up.' }),
     infoBlock(p, true), p.bonus && [el('p', { class: 's m', text: 'Bonus facts' }), el('ul', {}, p.bonus.split('\n').filter(Boolean).map(t => el('li', { text: t })))],
@@ -397,8 +415,39 @@ function meScreen() {
     hard.length ? [el('h2', { text: 'Trickiest people' }), ...hard.map(x => btn(x.p.name, () => { tab = 'people'; drawTabs(); person(x.p.id); }, 'item'))] : null,
     el('h2', { text: 'Settings' }), num('minutes', 'Minutes a day', 1, 60), num('newPerDay', 'New people a day, at most', 0, 50),
     tick('streak', 'Show my streak'), tick('scores', 'Show face and fact scores'), tick('trivia', 'Bonus facts'), tick('lookAlikes', 'Look-alike practice'), tick('choices', 'Multiple choice for newer people'), tick('fourButtons', 'Four answer buttons (off: two)'),
+    el('h2', { text: 'Daily reminder' }), reminderBox(),
     el('h2', { text: 'Your Google Sheet' }), el('p', { class: 'm', text: lastSync ? 'Last synced at ' + new Date(lastSync).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '.' : 'Not synced since you opened the app.' }),
     btn('Sync now', async e => { e.target.disabled = true; e.target.textContent = 'Syncing…'; const err = await sync(); toast(err || 'Up to date.'); if (tab === 'me') meScreen(); }));
+}
+
+/* ---------- Daily reminder ---------- */
+const hourName = h => new Date(2020, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' });
+const tellSheet = (endpoint, hour, test) => call({ action: 'remind', endpoint, hour, test, tz: Intl.DateTimeFormat().resolvedOptions().timeZone });
+function reminderBox() {
+  if (!('PushManager' in window) || !('Notification' in window)) return el('p', { class: 'm', text: 'This browser can’t show reminders.' });
+  if (!pushKey) return el('p', { class: 'm', text: 'To use reminders, update the script in your Google Sheet and choose “Allow daily reminders” from its menu. Then tap “Sync now” below.' });
+  const h = el('select', {}, Array.from({ length: 18 }, (_, i) => i + 6).map(x => el('option', { value: String(x), text: hourName(x) }))); h.value = String(remind ? remind.hour : 19);
+  const on = async e => { e.target.disabled = true; const err = await remindOn(+h.value).catch(x => 'That didn’t work: ' + x.message); toast(err || 'Reminder on. A test one is on its way now.', 8000); if (tab === 'me') meScreen(); };
+  h.onchange = () => { if (remind) on({ target: h }); };
+  return el('div', {}, el('p', { class: 'm', text: remind ? `On, around ${hourName(remind.hour)}, only on days you haven’t practiced.` : 'A nudge on days you haven’t practiced yet.' }), el('label', { text: 'Around' }, h),
+    remind ? btn('Turn off', async () => { try { await tellSheet(null); remind = null; save('remind', null); toast('Reminder off.'); } catch (x) { toast('Couldn’t reach your Google Sheet. Try again.'); } if (tab === 'me') meScreen(); }) : btn('Turn on', on, 'p'));
+}
+async function subscribe() {
+  const reg = await navigator.serviceWorker.ready, raw = Uint8Array.from(atob(pushKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  let s = await reg.pushManager.getSubscription();
+  if (s && s.options && s.options.applicationServerKey && String(new Uint8Array(s.options.applicationServerKey)) !== String(raw)) { await s.unsubscribe(); s = null; }
+  return s || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
+}
+async function remindOn(hour) {
+  if (await Notification.requestPermission() !== 'granted') return 'Notifications are blocked. Allow them for this app in your phone’s settings, then try again.';
+  const s = await subscribe(), r = await tellSheet(s.endpoint, hour, true);
+  if (r.error) return r.error;
+  remind = { hour, endpoint: s.endpoint }; save('remind', remind); return '';
+}
+// Phones sometimes replace their notification address. This tells the Sheet the new one.
+async function keepReminder() {
+  if (!remind || !pushKey || !('Notification' in window) || Notification.permission !== 'granted') return;
+  try { const s = await subscribe(); if (s.endpoint !== remind.endpoint) { const r = await tellSheet(s.endpoint, remind.hour); if (r.ok) { remind.endpoint = s.endpoint; save('remind', remind); } } } catch (e) {}
 }
 
 function welcome() {

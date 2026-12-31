@@ -21,6 +21,7 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu("Who's that?")
     .addItem('1. Set up this sheet', 'setUp')
     .addItem('2. Connect my phone', 'connectPhone')
+    .addItem('3. Allow daily reminders', 'allowReminders')
     .addSeparator()
     .addItem('Replace the phone link (locks out old links)', 'newKey')
     .addItem('AI snippets: turn on or off (Gemini)', 'geminiSwitch')
@@ -118,6 +119,7 @@ function doPost(e) {
     var req = JSON.parse(e.postData.contents);
     if (typeof req.key !== 'string' || req.key !== key_()) out = { error: 'key' };
     else if (req.action === 'sync') out = sync_(req);
+    else if (req.action === 'remind') out = remind_(req);
     else if (req.action === 'write') out = writeSnippets_(req);
     else out = { error: 'unknown' };
   } catch (err) {
@@ -206,7 +208,7 @@ function sync_(req) {
       COLS.forEach(function (c) { var v = r[at[c[0]]].trim(); if (v) o[c[0]] = v; });
       return o;
     });
-    return { ok: true, people: people, progress: progress, ai: !!PropertiesService.getScriptProperties().getProperty('GEMINI_KEY') };
+    return { ok: true, people: people, progress: progress, push: PropertiesService.getScriptProperties().getProperty('PUSH_PUBLIC') || '', ai: !!PropertiesService.getScriptProperties().getProperty('GEMINI_KEY') };
   } finally {
     lock.releaseLock();
   }
@@ -235,6 +237,90 @@ function saveProgress_(changes, want) {
   var out = {};
   rows.forEach(function (r) { try { out[r[0]] = JSON.parse(r[1]); } catch (e) {} });
   return out;
+}
+
+/* ---------- Daily reminders ---------- */
+
+/** Run once from the menu. Creates this list's own signing key and an hourly check. */
+function allowReminders() {
+  var props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('PUSH_PRIVATE')) {
+    var d = random_(), q = times_(d, G_);
+    props.setProperties({ PUSH_PRIVATE: hex_(d), PUSH_PUBLIC: b64_([4].concat(bytes_(hex_(q[0])), bytes_(hex_(q[1])))) });
+  }
+  if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'checkReminder'; })) {
+    ScriptApp.newTrigger('checkReminder').timeBased().everyHours(1).create();
+  }
+  SpreadsheetApp.getUi().alert('Reminders are allowed.\n\nNext: update the deployment as described in the steps, then open the app on your phone and go to Me > Daily reminder.');
+}
+
+function remind_(req) {
+  var props = PropertiesService.getScriptProperties();
+  if (!req.endpoint) { props.deleteProperty('REMIND'); return { ok: true }; }
+  if (!/^https:\/\/(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[\w.-]+\.notify\.windows\.com|[\w.-]*push\.apple\.com)\//.test(req.endpoint)) return { error: 'This browser is not supported for reminders.' };
+  var hour = Math.max(4, Math.min(23, Math.round(Number(req.hour)) || 0));
+  props.setProperty('REMIND', JSON.stringify({ endpoint: String(req.endpoint).slice(0, 1500), hour: hour, tz: String(req.tz || 'Etc/UTC').slice(0, 60) }));
+  if (!req.test) return { ok: true };
+  var code = push_(req.endpoint);
+  return code >= 200 && code < 300 ? { ok: true } : { error: 'The test reminder was refused (' + code + ').' };
+}
+
+/** Runs every hour. Sends one reminder, at or soon after the chosen hour, only if there was no practice that day. */
+function checkReminder() {
+  var props = PropertiesService.getScriptProperties(), r = JSON.parse(props.getProperty('REMIND') || 'null');
+  if (!r) return;
+  var now = new Date(), hour = Number(Utilities.formatDate(now, r.tz, 'H'));
+  var day = Utilities.formatDate(new Date(now.getTime() - 3 * 36e5), r.tz, 'yyyy-MM-dd'); // the app's day ends at 3 am
+  if (hour < r.hour || hour > r.hour + 2 || props.getProperty('REMINDED') === day || practiced_(day)) return;
+  var code = push_(r.endpoint);
+  if (code >= 200 && code < 300) props.setProperty('REMINDED', day);
+  if (code === 404 || code === 410) props.deleteProperty('REMIND'); // the app was removed, or notifications were blocked
+}
+function practiced_(day) {
+  var s = progressSheet_(), n = s.getLastRow() - 1;
+  if (n < 1) return false;
+  return s.getRange(2, 1, n, 2).getDisplayValues().some(function (r) {
+    if (r[0] !== '_me') return false;
+    try { return (JSON.parse(r[1]).days || []).indexOf(day) >= 0; } catch (e) { return false; }
+  });
+}
+
+/** Sends an empty "wake up" to the phone. No personal data is in it: the words are stored in the app. */
+function push_(endpoint) {
+  var props = PropertiesService.getScriptProperties(), d = props.getProperty('PUSH_PRIVATE');
+  if (!d) return 0;
+  var body = text64_(JSON.stringify({ typ: 'JWT', alg: 'ES256' })) + '.' + text64_(JSON.stringify({
+    aud: endpoint.match(/^https:\/\/[^\/]+/)[0], exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: APP_URL || props.getProperty('APP') || 'https://github.com' }));
+  return UrlFetchApp.fetch(endpoint, { method: 'post', muteHttpExceptions: true,
+    headers: { TTL: '10800', Urgency: 'high', Authorization: 'vapid t=' + body + '.' + sign_(body, BigInt('0x' + d)) + ', k=' + props.getProperty('PUSH_PUBLIC') } }).getResponseCode();
+}
+
+// Standard ES256 (P-256) signing. Google Apps Script has no built-in for it.
+var P_ = BigInt('0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff'), N_ = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551');
+var G_ = [BigInt('0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296'), BigInt('0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5')];
+var ZERO_ = BigInt(0), ONE_ = BigInt(1), TWO_ = BigInt(2), THREE_ = BigInt(3);
+function mod_(a, m) { var r = a % m; return r < ZERO_ ? r + m : r; }
+function inv_(a, m) { var r0 = m, r1 = mod_(a, m), t0 = ZERO_, t1 = ONE_, q, x; while (r1 > ZERO_) { q = r0 / r1; x = r0 - q * r1; r0 = r1; r1 = x; x = t0 - q * t1; t0 = t1; t1 = x; } return mod_(t0, m); }
+function plus_(a, b) {
+  if (!a) return b; if (!b) return a;
+  if (a[0] === b[0] && mod_(a[1] + b[1], P_) === ZERO_) return null;
+  var l = a[0] === b[0] ? mod_((THREE_ * a[0] * a[0] - THREE_) * inv_(TWO_ * a[1], P_), P_) : mod_((b[1] - a[1]) * inv_(b[0] - a[0], P_), P_);
+  var x = mod_(l * l - a[0] - b[0], P_);
+  return [x, mod_(l * (a[0] - x) - a[1], P_)];
+}
+function times_(k, p) { var r = null; while (k > ZERO_) { if (k % TWO_ === ONE_) r = plus_(r, p); p = plus_(p, p); k = k / TWO_; } return r; }
+function hex_(n) { return ('0'.repeat(64) + n.toString(16)).slice(-64); }
+function bytes_(h) { return h.match(/../g).map(function (x) { return parseInt(x, 16); }); }
+function signed_(b) { return b.map(function (x) { return x > 127 ? x - 256 : x; }); }
+function b64_(b) { return Utilities.base64EncodeWebSafe(signed_(b)).replace(/=+$/, ''); }
+function text64_(s) { return Utilities.base64EncodeWebSafe(s).replace(/=+$/, ''); }
+function sha_(s) { return BigInt('0x' + Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s).map(function (x) { return ('0' + (x & 255).toString(16)).slice(-2); }).join('')); }
+function random_() { return mod_(sha_([1, 2, 3, 4].map(function () { return Utilities.getUuid(); }).join('')), N_ - ONE_) + ONE_; }
+function sign_(text, d) {
+  for (;;) {
+    var k = random_(), r = mod_(times_(k, G_)[0], N_), s = mod_(inv_(k, N_) * (sha_(text) + r * d), N_);
+    if (r !== ZERO_ && s !== ZERO_) return b64_(bytes_(hex_(r) + hex_(s)));
+  }
 }
 
 /* ---------- Optional AI snippets (off until you add a key) ---------- */
