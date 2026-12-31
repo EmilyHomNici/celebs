@@ -440,8 +440,17 @@ async function subscribe() {
 }
 async function remindOn(hour) {
   if (await Notification.requestPermission() !== 'granted') return 'Notifications are blocked. Allow them for this app in your phone’s settings, then try again.';
-  const s = await subscribe(), r = await tellSheet(s.endpoint, hour, true);
-  if (r.error) return r.error;
+  let s, r;
+  // A phone can hand over an address Google has already retired (404 or 410). Drop it, ask for a new one, and try again.
+  for (let i = 0; i < 4; i++) {
+    s = await subscribe();
+    if (i) await new Promise(ok => setTimeout(ok, 1500 * i)); // a brand-new address can take a moment to start working
+    r = await tellSheet(s.endpoint, hour, true);
+    if (!r.error || !/\((404|410)\)/.test(r.error)) break;
+    toast('Getting a new notification address…', 30000);
+    await s.unsubscribe().catch(() => {});
+  }
+  if (r.error) return /\((404|410)\)/.test(r.error) ? 'Google still won’t accept this phone’s notification address. Restart the phone, open the app and try again.' : r.error;
   remind = { hour, endpoint: s.endpoint }; save('remind', remind); return '';
 }
 // Phones sometimes replace their notification address. This tells the Sheet the new one.

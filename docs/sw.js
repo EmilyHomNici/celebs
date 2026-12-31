@@ -1,5 +1,5 @@
 // Lets the app open offline. Bump VERSION whenever the app's files change.
-const VERSION = 'app-2', PHOTOS = 'photos-1', MAX_PHOTOS = 400;
+const VERSION = 'app-3', PHOTOS = 'photos-1', MAX_PHOTOS = 400;
 const FILES = ['./', 'index.html', 'style.css', 'core.js', 'wiki.js', 'app.js', 'lib/ts-fsrs.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION && k !== PHOTOS).map(k => caches.delete(k)))).then(() => self.clients.claim())));
